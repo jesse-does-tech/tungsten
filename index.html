@@ -534,6 +534,14 @@ a.icon-btn { color: inherit; text-decoration: none; }
 }
 .grip.on { opacity: 1; scale: 1; }
 .grip.held { scale: 1.06; border-color: #fff; }
+/* The dot that turns a shooting star or a black hole's disc. It is part of the ring, so it shows only while the ring does. */
+.grip .rot-dot {
+  display: none; position: absolute; left: 0; top: 0; width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box;
+  background: #fff; border: 2.5px solid var(--accent); box-shadow: 0 0 0 1px rgba(40, 24, 12, 0.3), 0 2px 6px rgba(40, 24, 12, 0.32);
+  transition: scale 0.25s var(--spring);
+}
+.grip.has-rot .rot-dot { display: block; }
+.grip.rot-hot .rot-dot { scale: 1.35; }
 .grip.size { box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.5), 0 0 0 5px rgba(40, 24, 12, 0.22), inset 0 0 0 1px rgba(40, 24, 12, 0.2), 0 4px 14px rgba(40, 24, 12, 0.22); }
 /* Where 100% is, shown while the ring is hovered or dragged, and the size read-out beside it. */
 .ref-ring {
@@ -565,6 +573,21 @@ a.icon-btn { color: inherit; text-decoration: none; }
 .body-note .hint { font-weight: 500; }
 .body-note .btn { flex: none; }
 .sky-note { margin-top: 12px; }
+/* How many balloons, shooting stars or flocks: one row for each effect that is switched on. */
+.counts { display: grid; gap: 2px; margin-top: 12px; }
+.counts[hidden] { display: none; }
+.count-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 3px 2px 3px 6px; animation: row-in 0.3s var(--ease); }
+.count-row[hidden] { display: none; }
+.count-label { font-size: 13.5px; font-weight: 600; }
+.stepper { display: flex; align-items: center; padding: 3px; border-radius: 999px; background: var(--fill); }
+.step { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 50%; color: var(--ink); background: transparent; transition: background-color 0.2s, transform 0.3s var(--spring), opacity 0.2s; }
+.step:hover:not(:disabled) { background: var(--fill-2); }
+.step:active:not(:disabled) { transform: scale(0.88); }
+.step:disabled { opacity: 0.32; cursor: not-allowed; }
+.step svg { display: block; }
+.step-val { min-width: 34px; text-align: center; font-size: 14.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { .step { width: 40px; height: 40px; } }
+@keyframes row-in { from { opacity: 0; transform: translateY(-4px); } }
 .sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .body-note .btn[hidden] { display: none; }
 .device.pop #preview { animation: pop 0.5s var(--spring); }
@@ -814,7 +837,7 @@ a.icon-btn { color: inherit; text-decoration: none; }
             <span id="l-body">Sun or moon</span>
             <div class="seg full" id="body" role="group" aria-labelledby="l-body"></div>
             <div class="body-note" id="bodyNote">
-              <p class="hint">Drag it to move it, or drag its ring to resize. It snaps to the centre and to 100%. Arrow keys and + / − work too.</p>
+              <p class="hint" id="bodyHint">Drag it to move it, or drag its ring to resize. It snaps to the centre and to 100%. Arrow keys and + / − work too.</p>
               <button class="btn soft sm fx" id="bodyReset" type="button" hidden><span data-icon="rotate" data-size="16"></span>Reset</button>
             </div>
             <div class="size-row" id="sizeRow">
@@ -840,9 +863,10 @@ a.icon-btn { color: inherit; text-decoration: none; }
         <div class="fx-grid" id="fx" role="group" aria-labelledby="h-fx"></div>
         <h3 class="subhead" id="h-atm">Atmosphere</h3>
         <div class="fx-grid" id="fxSky" role="group" aria-labelledby="h-atm"></div>
+        <div class="counts" id="skyCounts" hidden></div>
         <p class="hint" id="atmNote" hidden>Aurora and shooting stars need a night sky. Turn on Night version, or pick a dark palette.</p>
         <div class="body-note sky-note" id="skyNote" hidden>
-          <p class="hint">Drag the aurora, birds, balloons and shooting stars in the preview to move them.</p>
+          <p class="hint" id="skyHint">Drag the aurora, birds, balloons and shooting stars in the preview to move them.</p>
           <button class="btn soft sm fx" id="skyReset" type="button" hidden><span data-icon="rotate" data-size="16"></span>Reset</button>
         </div>
       </section>
@@ -876,7 +900,7 @@ a.icon-btn { color: inherit; text-decoration: none; }
         <canvas id="ghost" aria-hidden="true"></canvas>
         <span class="guides" id="guides" aria-hidden="true"><span class="guide v" id="guideV"></span><span class="guide h" id="guideH"></span></span>
         <span class="ref-ring" id="refRing" aria-hidden="true"></span>
-        <span class="grip" id="grip" aria-hidden="true"></span>
+        <span class="grip" id="grip" aria-hidden="true"><span class="rot-dot" id="rotDot"></span></span>
         <span class="size-tip" id="sizeTip" aria-hidden="true">100%</span>
       </div>
     </div>
@@ -2062,9 +2086,10 @@ function drawBody(ctx, o, c, x, y, r, halo, bg) {
 
 /* A black hole in the manner of the films: a black shadow, a ring of bent light around it, and a thin hot disc whose near edge crosses in front.
    Its glow takes the palette's sun colour, pushed warmer. The far half of the disc is painted before the shadow so the shadow hides it. */
+const bhAngle = o => Number.isFinite(o.bhTilt) ? o.bhTilt : (hashRand(o.seed, 461) - 0.5) * 0.5 * 180 / Math.PI;   // the disc's angle in degrees, 0 when it lies flat
 function drawBlackHole(ctx, o, c, x, y, r, halo) {
   const rs = r * 0.6, ro = r * 1.9, k = 0.17;
-  const tilt = (hashRand(o.seed, 461) - 0.5) * 0.5;
+  const tilt = Number.isFinite(o.bhTilt) ? o.bhTilt * Math.PI / 180 : (hashRand(o.seed, 461) - 0.5) * 0.5;     // turned by the person, or tipped a little by the seed
   const base = sunTone(c);
   const follow = o.bhColor === 'sun';                                                  // use the palette's sun colour, lit up in the middle and dark at the rim
   const hot = mixRGB(base, c.neutral ? [250, 250, 250] : follow ? [255, 255, 255] : [255, 250, 235], follow ? 0.5 : 0.62);
@@ -2111,6 +2136,14 @@ function drawBlackHole(ctx, o, c, x, y, r, halo) {
 }
 
 /* ---------- Atmosphere: aurora, birds, balloons, shooting stars and snowfall ---------- */
+
+/* The most flocks, balloons and shooting stars a picture can have. Each count can be raised or lowered without moving the ones already there: every one is placed from its own part of the seed's stream. */
+const SKY_MAX = { birds: 4, balloons: 8, meteor: 6 };
+const flockAuto = seed => 1 + (mulberry32((seed ^ 0x4b9d27e3) | 0)() < 0.55 ? 1 : 0);   // how many flocks the seed picks until the person chooses
+const fract = v => v - Math.floor(v);
+/* An angle rounded to the nearest 5 degrees, between -180 and 180 (a half turn is 180). */
+const snap5 = d => { let a = (Math.round(d / 5) * 5) % 360; if (a > 180) a -= 360; else if (a <= -180) a += 360; return a === 0 ? 0 : a; };
+const countOf = (v, def, max) => clamp(Math.round(Number.isFinite(v) ? v : def), 1, max);
 
 /* Broad curtains of green and violet light high in a night sky. Each is built in three soft passes: a wide glow that fills the sky around it,
    the curtain itself with gentle folds, and a brighter ribbon along its rippling lower edge.
@@ -2217,9 +2250,12 @@ function drawBirds(ctx, w, h, o, c) {
     ctx.stroke();
     ctx.restore();
   };
-  const flocks = 1 + (rs() < 0.55 ? 1 : 0);
+  const auto = 1 + (rs() < 0.55 ? 1 : 0), flocks = o.nFlocks == null ? auto : countOf(o.nFlocks, auto, SKY_MAX.birds);
+  const homes = [];                                                                      // where each flock flies on its own, dragged or not
   for (let f = 0; f < flocks; f++) {
     let cx = w * lerp(0.12, 0.88, rs()), cy = h * lerp(0.1, c.portrait ? 0.4 : 0.32, rs());
+    if (f >= 2) for (let t = 0; t < 12 && homes.some(q => Math.hypot(q[0] - cx, q[1] - cy) < S * 0.2); t++) { cx = w * lerp(0.12, 0.88, rs()); cy = h * lerp(0.1, c.portrait ? 0.4 : 0.32, rs()); }
+    homes.push([cx, cy]);
     const mv = o.moved && o.moved['f' + f];                                              // a flock the person has dragged somewhere else
     if (mv) { cx = mv.x * w; cy = mv.y * h; }
     const dir = rs() < 0.5 ? 1 : -1, n = f ? 3 + Math.floor(rs() * 4) : 6 + Math.floor(rs() * 6), sz0 = S * lerp(0.011, 0.018, rs()) * (f ? 0.75 : 1);
@@ -2237,7 +2273,7 @@ function drawBirds(ctx, w, h, o, c) {
 }
 
 /* Hot air balloons: three drifting at different depths, pale and small far away, bold and bigger close up. They are painted before the land, so the hills can hide a basket.
-   There are always three, and where they float depends only on the picture's seed, never on the sun or moon. */
+   Three by default, as many as the person asks for, and where they float depends only on the picture's seed, never on the sun or moon. */
 function drawBalloons(ctx, w, h, o, c) {
   const S = c.S, rs = mulberry32((o.seed ^ 0x6a09e667) | 0);
   const deep = mixRGB(c.stops[c.stops.length - 1], [0, 0, 0], 0.4);
@@ -2245,10 +2281,10 @@ function drawBalloons(ctx, w, h, o, c) {
   const cols = c.night
     ? [mixRGB(c.sunC, [255, 255, 255], 0.2), mixRGB(c.stops[1], [255, 255, 255], 0.45), mixRGB(c.stops[2], c.sunC, 0.5), mixRGB(c.stops[0], [255, 255, 255], 0.55)]
     : [mixRGB(c.sunC, c.stops[4], 0.25), mixRGB(c.stops[3], c.sunC, 0.2), mixRGB(c.stops[4], [255, 255, 255], 0.12), mixRGB(c.sunC, [255, 255, 255], 0.1)];
-  const n = 3, top = h * 0.09, bot = h * (c.portrait ? 0.44 : 0.4), list = [];
+  const n = countOf(o.nBalloons, 3, SKY_MAX.balloons), top = h * 0.09, bot = h * (c.portrait ? 0.44 : 0.4), list = [], u0 = hashRand(o.seed, 811);
   for (let k = 0; k < n; k++) {
     const t = rs(), r = S * lerp(0.02, 0.058, t);
-    let bx = w * ((k + 0.12 + 0.76 * rs()) / n);                                         // one in each slice of the width, so they spread out
+    let bx = w * (0.07 + 0.86 * fract(u0 + k * 0.6180339887 + (rs() - 0.5) * 0.08));   // the golden-ratio steps spread out however many there are, and adding one leaves the rest where they were
     let by = lerp(top + r * 1.2, bot - r * 1.6, clamp(0.12 + 0.68 * t + (rs() - 0.5) * 0.5, 0, 1));   // nearer ones sit lower
     const mv = o.moved && o.moved['b' + k];                                              // a balloon the person has dragged goes where it was put
     if (mv) { bx = mv.x * w; by = mv.y * h; }
@@ -2319,10 +2355,12 @@ function drawSnow(ctx, w, h, o, c) {
   ctx.restore();
 }
 
-/* Two thin streaks of light with bright heads, one in each half of the sky. They fall wherever the picture's seed puts them, never moved by the sun or moon,
-   and the second is kept clear of the first so they do not cross. */
+/* Thin streaks of light with bright heads: two by default, as many as the person asks for. They fall wherever the picture's seed puts them, never moved by the sun or moon,
+   the first in the left half of the sky and the second in the right, and each later one is kept clear of those before it so they do not cross.
+   A streak can be turned: its heading is an angle in degrees, 0 when it travels to the right and growing clockwise, and its tail trails behind. */
 function drawMeteor(ctx, w, h, o, c) {
   const S = c.S, rs = mulberry32((o.seed ^ 0x2a6e51d7) | 0), col = mixRGB(c.sunC, [255, 255, 255], 0.78);
+  const n = countOf(o.nMeteors, 2, SKY_MAX.meteor);
   const dist = (px, py, ax, ay, bx, by) => {                                             // how far a point is from a segment
     const dx = bx - ax, dy = by - ay, t = clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0, 1);
     return Math.hypot(ax + dx * t - px, ay + dy * t - py);
@@ -2333,19 +2371,24 @@ function drawMeteor(ctx, w, h, o, c) {
     if (cross(A, B, C) * cross(A, B, D) < 0 && cross(C, D, A) * cross(C, D, B) < 0) return 0;   // they cross
     return Math.min(dist(a.tx, a.ty, b.tx, b.ty, b.hx, b.hy), dist(a.hx, a.hy, b.tx, b.ty, b.hx, b.hy), dist(b.tx, b.ty, a.tx, a.ty, a.hx, a.hy), dist(b.hx, b.hy, a.tx, a.ty, a.hx, a.hy));
   };
-  let first = null;                                                                      // where the first streak falls on its own, whether or not it has been dragged
-  for (let k = 0; k < 2; k++) {
+  const prev = [];                                                                       // where the earlier streaks fall on their own, whether or not they have been dragged or turned
+  for (let k = 0; k < n; k++) {
     let m = null;
-    for (let t = 0; t < 20; t++) {
+    for (let t = 0; t < 60; t++) {
       const ang = lerp(0.32, 0.6, rs()), dir = rs() < 0.5 ? 1 : -1, len = S * lerp(0.2, 0.34, k ? 0.3 : rs());
-      const hx = w * lerp(0.15, 0.85, (k + rs()) / 2), hy = h * lerp(0.07, 0.3, rs());
-      m = { ang, dir, len, hx, hy, tx: hx - dir * Math.cos(ang) * len, ty: hy - Math.sin(ang) * len };
-      if (!first || apart(first, m) > S * 0.07) break;
+      const hx = w * lerp(0.15, 0.85, k < 2 ? (k + rs()) / 2 : rs()), hy = h * lerp(0.07, 0.3, rs());
+      const hd = dir > 0 ? ang : Math.PI - ang;                                          // the way it travels
+      m = { hd, len, hx, hy, tx: hx - Math.cos(hd) * len, ty: hy - Math.sin(hd) * len };
+      if (prev.every(q => apart(q, m) > S * 0.07)) break;
     }
-    if (!k) first = m;
-    let { ang, dir, len, hx, hy, tx, ty } = m;
-    const mv = o.moved && o.moved['m' + k];                                              // a streak the person has dragged: the head goes there and the tail follows
-    if (mv) { hx = mv.x * w; hy = mv.y * h; tx = hx - dir * Math.cos(ang) * len; ty = hy - Math.sin(ang) * len; }
+    prev.push(m);
+    let { hd, len, hx, hy, tx, ty } = m;
+    const mv = o.moved && o.moved['m' + k];                                              // a streak the person has dragged or turned: the head goes there and the tail follows
+    if (mv) {
+      hx = mv.x * w; hy = mv.y * h;
+      if (Number.isFinite(mv.a)) hd = mv.a * Math.PI / 180;
+      tx = hx - Math.cos(hd) * len; ty = hy - Math.sin(hd) * len;
+    }
     const g = ctx.createLinearGradient(tx, ty, hx, hy);
     g.addColorStop(0, rgba(col, 0)); g.addColorStop(0.7, rgba(col, 0.35)); g.addColorStop(1, rgba(col, k ? 0.7 : 0.95));
     ctx.save();
@@ -2356,7 +2399,7 @@ function drawMeteor(ctx, w, h, o, c) {
     hg.addColorStop(0, rgba(col, 0.95)); hg.addColorStop(0.35, rgba(col, 0.4)); hg.addColorStop(1, rgba(col, 0));
     ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(hx, hy, r, 0, TAU); ctx.fill();
     ctx.restore();
-    if (o.report) o.report.push({ id: 'm' + k, kind: 'meteor', x: hx, y: hy, tx, ty });
+    if (o.report) o.report.push({ id: 'm' + k, kind: 'meteor', x: hx, y: hy, tx, ty, len, a: mv && Number.isFinite(mv.a) ? mv.a : hd * 180 / Math.PI });
   }
 }
 
@@ -2926,7 +2969,7 @@ function renderWallpaper(ctx, w, h, o, makeCanvas) {
   if (o.aurora && geo.night) drawAurora(ctx, w, h, o, geo, makeCanvas);
   const r = short * 0.14 * clamp(o.bodySize || 1, 0.5, 2);
   const sx = anchor.x, sy = anchor.y;
-  pos = { x: sx, y: sy, r: o.body === 'moon' ? r * 0.8 : r };
+  pos = { x: sx, y: sy, r: o.body === 'moon' ? r * 0.8 : r, a: o.body === 'blackhole' ? bhAngle(o) : 0 };
   if (o.rays) drawRays(ctx, w, h, o, geo, pos, o.body !== 'none');
   if (o.stars) drawStars(ctx, w, h, o, geo, o.body === 'none' ? null : pos);   // with no sun or moon there is no halo to keep clear
   drawBody(ctx, o, geo, sx, sy, r, true, mixRGB(sky0, sky1, clamp(sy / (h * 0.64), 0, 1)));
@@ -3050,7 +3093,7 @@ function renderWallpaper(ctx, w, h, o, makeCanvas) {
   return o.body === 'none' ? null : pos;
 }
 
-window.QuietHills = { PALETTES, SHAPES, renderWallpaper, bodyLimits, darkenPalette, lchOf, lchHex, auroraCols };
+window.QuietHills = { PALETTES, SHAPES, renderWallpaper, bodyLimits, darkenPalette, lchOf, lchHex, auroraCols, flockAuto, snap5 };
 window.QuietHills.lakeLine = (w, h, seed) => lakeHorizon(h, { portrait: h > w, r1: hashRand(seed, 431) });
 window.QuietHills.paletteFromPixels = (rgba, v) => { const cl = photoColors(rgba); return cl && palFromPhoto(cl, v || 0); };
 
@@ -3139,6 +3182,13 @@ const EFFECTS = [
   { id: 'balloons', name: 'Balloons',      icon: 'balloons', group: 'sky' },
   { id: 'snow',     name: 'Snowfall',      icon: 'snow',   group: 'sky' }
 ];
+/* One stepper for each effect that has a number: the state field, the most there can be, and the words used for it. */
+const COUNTERS = [
+  { fx: 'birds',    key: 'nFlocks',    label: 'Flocks of birds', one: 'flock',         many: 'flocks',         max: SKY_MAX.birds },
+  { fx: 'meteor',   key: 'nMeteors',   label: 'Shooting stars',  one: 'shooting star', many: 'shooting stars', max: SKY_MAX.meteor, night: true },
+  { fx: 'balloons', key: 'nBalloons',  label: 'Balloons',        one: 'balloon',       many: 'balloons',       max: SKY_MAX.balloons }
+];
+const countNow = cn => state[cn.key] == null ? flockAuto(state.seed) : state[cn.key];
 const RATIOS = [
   { id: '1-1',   label: '1:1',    long: 1,    short: 1,  note: 'Square' },
   { id: '4-3',   label: '4:3',    long: 4,    short: 3,  note: 'Older displays' },
@@ -3182,7 +3232,9 @@ const state = {
   shape: 'hills', tile: 'rounded', phase: 'random', side: 'waxing', bhColor: 'default', bodySize: 1, layers: 5, relief: 50, tileSize: 50, body: 'sun', haze: true, grain: true, rays: false, depth: false, stars: false, vignette: false, gloss: false, aurora: false, birds: false, meteor: false, snow: false, balloons: false,
   seed: 20261129,
   bodyAt: null,    // where the sun or moon was dragged to, as fractions of the canvas
-  moved: null,     // aurora, birds, balloons and shooting stars the person dragged: { b0: {x, y}, f1: {x, y}, m0: {x, y}, au: {x, y} }, or null
+  moved: null,     // aurora, birds, balloons and shooting stars the person dragged: { b0: {x, y}, f1: {x, y}, m0: {x, y, a}, au: {x, y} }, or null (a is a shooting star's heading in degrees)
+  nBalloons: 3, nMeteors: 2, nFlocks: null,   // how many of each; null lets the seed pick one or two flocks
+  bhTilt: null,    // the black hole's disc angle in degrees, or null to let the seed tip it
   ratio: mobileQuery.matches ? '20-9' : '16-9', portrait: mobileQuery.matches,
   cr: { mode: 'ratio', rw: 5, rh: 4, pw: 1280, ph: 720 },     // the Custom size option
   quality: 'ultra', format: 'png',     // a first visit starts at the highest export settings
@@ -3218,11 +3270,18 @@ function readLook(s, known) {
     const m = {};
     Object.keys(s.moved).forEach(k => {
       const v = s.moved[k];
-      if (!/^(au|b[0-4]|f[01]|m[01])$/.test(k) || !v || typeof v !== 'object' || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return;
+      if (!/^(au|b[0-7]|f[0-3]|m[0-5])$/.test(k) || !v || typeof v !== 'object' || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return;
       m[k] = k === 'au' ? { x: round4(clamp(v.x, -0.5, 0.5)), y: round4(clamp(v.y, -0.2, 0.14)) } : { x: round4(clamp(v.x, 0, 1)), y: round4(clamp(v.y, 0, 1)) };
+      if (k[0] === 'm' && Number.isFinite(v.a)) m[k].a = snap5(v.a);                     // a shooting star that was turned keeps its heading, to the nearest 5 degrees
     });
     o.moved = Object.keys(m).length ? m : null;
   }
+  if (Number.isFinite(s.nBalloons)) o.nBalloons = clamp(Math.round(s.nBalloons), 1, SKY_MAX.balloons);
+  if (Number.isFinite(s.nMeteors)) o.nMeteors = clamp(Math.round(s.nMeteors), 1, SKY_MAX.meteor);
+  if (s.nFlocks === null) o.nFlocks = null;
+  else if (Number.isFinite(s.nFlocks)) o.nFlocks = clamp(Math.round(s.nFlocks), 1, SKY_MAX.birds);
+  if (s.bhTilt === null) o.bhTilt = null;
+  else if (Number.isFinite(s.bhTilt)) o.bhTilt = snap5(s.bhTilt);
   if (s.cr && typeof s.cr === 'object') {
     const c = s.cr, num = (v, a, b, d) => Number.isFinite(v) ? clamp(v, a, b) : d;
     o.cr = {
@@ -3319,7 +3378,7 @@ const wallpaperOpts = () => ({
   palette: currentPalette(), shape: state.shape, tile: state.tile, phase: state.phase, side: state.side, bhColor: state.bhColor, bodySize: state.bodySize, layers: state.layers, relief: state.relief, tileSize: state.tileSize,
   body: state.body, haze: state.haze, grain: state.grain, rays: state.rays, depth: state.depth,
   stars: state.stars, vignette: state.vignette, gloss: state.gloss, aurora: state.aurora, birds: state.birds, meteor: state.meteor, snow: state.snow, balloons: state.balloons, seed: state.seed,
-  bodyAt: state.bodyAt, moved: state.moved
+  bodyAt: state.bodyAt, moved: state.moved, nBalloons: state.nBalloons, nMeteors: state.nMeteors, nFlocks: state.nFlocks, bhTilt: state.bhTilt
 });
 
 /* ---------- Elements ---------- */
@@ -3942,6 +4001,16 @@ function syncUI() {
   const night = lchOf(currentPalette().sky[0]).L < 0.5;
   EFFECTS.filter(f => f.night).forEach(f => { const b = $('#' + f.id); b.disabled = !night; b.title = night ? '' : 'Needs a night sky'; });
   $('#atmNote').hidden = night;
+  COUNTERS.forEach(cn => {
+    const on = state[cn.fx] && (!cn.night || night), v = countNow(cn);
+    $('#cnt-' + cn.fx).hidden = !on;
+    $('#cntv-' + cn.fx).textContent = v;
+    $('#cntm-' + cn.fx).disabled = v <= 1;
+    $('#cntp-' + cn.fx).disabled = v >= cn.max;
+  });
+  $('#skyCounts').hidden = !COUNTERS.some(cn => state[cn.fx] && (!cn.night || night));
+  $('#skyHint').textContent = 'Drag the aurora, birds, balloons and shooting stars in the preview to move them.' + (state.meteor && night ? ' To turn a shooting star, hover it (or tap it) and drag its dot.' : '');
+  $('#bodyHint').textContent = 'Drag it to move it, or drag its ring to resize. It snaps to the centre and to 100%. Arrow keys and + / \u2212 work too.' + (state.body === 'blackhole' ? ' Drag the dot on its ring to turn the disc, or press [ and ].' : '');
   syncSize();
   syncEditor();
 
@@ -3958,7 +4027,7 @@ function syncUI() {
   if (rotBtn) rotBtn.disabled = W === H;
   if (rpop.open) syncRatioPop();
   if (!dlBusy) setDownload('idle');
-  canvas.setAttribute('aria-label', 'Wallpaper preview, ' + label + ', ' + W + ' by ' + H + ' pixels' + (state.body === 'none' ? '' : '. Use the arrow keys to move the ' + bodyWord(state.body) + '.') + ((state.aurora || state.birds || state.meteor || state.balloons) ? (state.body === 'none' ? '. ' : ' ') + 'Press Tab to choose the aurora, birds, balloons or shooting stars, then use the arrow keys to move them.' : ''));
+  canvas.setAttribute('aria-label', 'Wallpaper preview, ' + label + ', ' + W + ' by ' + H + ' pixels' + (state.body === 'none' ? '' : '. Use the arrow keys to move the ' + bodyWord(state.body) + '.') + ((state.aurora || state.birds || state.meteor || state.balloons) ? (state.body === 'none' ? '. ' : ' ') + 'Press Tab to choose the aurora, birds, balloons or shooting stars, then use the arrow keys to move them.' : '') + (state.meteor ? ' Press [ or ] to turn a shooting star.' : '') + (state.body === 'blackhole' ? ' Press [ or ] to turn the black hole.' : ''));
   $('#sweep').setAttribute('aria-checked', String(state.sweep)); $('#wobble').setAttribute('aria-checked', String(state.wobble));
   $('#modeBtn').setAttribute('aria-label', state.mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
   $('#modeBtn').title = state.mode === 'dark' ? 'Light mode' : 'Dark mode';
@@ -4059,7 +4128,7 @@ function layoutPreview(animate) {
 }
 let lastBody = null, lastItems = [];
 /* Where the preview's sun or moon sits, as fractions of its width (used by the tests). */
-window.QuietHills.previewBody = () => lastBody && { x: lastBody.x / canvas.width, y: lastBody.y / canvas.height, r: lastBody.r / canvas.width };
+window.QuietHills.previewBody = () => lastBody && { x: lastBody.x / canvas.width, y: lastBody.y / canvas.height, r: lastBody.r / canvas.width, a: lastBody.a };
 /* Where the aurora, flocks, balloons and shooting stars ended up in the preview, as fractions of its size (used by the tests). */
 window.QuietHills.previewItems = () => lastItems.map(i => Object.assign({}, i, { cw: canvas.width, ch: canvas.height }));
 function drawPreview() {
@@ -4150,6 +4219,8 @@ function surprise() {
   state.body = pick(['sun', 'sun', 'sun', 'moon', 'moon', 'moon', 'blackhole', 'none'], null);
   state.bodyAt = null;
   state.moved = null;
+  state.nBalloons = 3; state.nMeteors = 2; state.nFlocks = null;
+  state.bhTilt = null;
   state.bodySize = 1;
   state.haze = chance(0.7);
   state.grain = chance(0.7);
@@ -4325,10 +4396,24 @@ document.addEventListener('pointerdown', e => {
 
 /* ---------- Moving and resizing the sun or moon ---------- */
 const grip = $('#grip'), sizeTip = $('#sizeTip'), refRing = $('#refRing');
+const rotDot = $('#rotDot');
 let drag = null, gripItem = null, sel = 'sun';    // gripItem: the item the ring is on right now (null for the sun); sel: the one the arrow keys move
 const guides = $('#guides'), guideV = $('#guideV'), guideH = $('#guideH');
 const SIZE_MIN = 0.5, SIZE_MAX = 2, SIZE_SNAP_IN = 0.035, SIZE_SNAP_OUT = 0.07;
-let hoverSize = false, tipUntil = 0, tipTimer = 0;
+let hoverSize = false, tipUntil = 0, tipTimer = 0, angleTipUntil = 0;
+/* The cursor over the turning dot: a round arrow, white with a dark edge so it shows on any sky. */
+const ROT_CURSOR = 'url("data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke-linecap='round' stroke-linejoin='round'><g stroke='#2a1a10' stroke-width='4.4'><path d='M19.5 12a7.5 7.5 0 1 1-2.2-5.3'/><path d='M18.2 3v4.4h-4.4'/></g><g stroke='#fff' stroke-width='2'><path d='M19.5 12a7.5 7.5 0 1 1-2.2-5.3'/><path d='M18.2 3v4.4h-4.4'/></g></svg>") + '") 12 12, crosshair';
+const TURN_STEP = 5;                                    // a turn always lands on a multiple of this many degrees
+/* Where the turning dot sits on a shooting star: on the streak itself, a good way along its tail, and kept inside the picture even when the tail runs off the edge. In canvas pixels. */
+const ROT_FAR = 30, ROT_INSET = 16;                     // css pixels: at least this far from the head, and this far in from the edges
+function rotHandle(it, k) {
+  const ux = (it.tx - it.x) / it.len, uy = (it.ty - it.y) / it.len, inset = ROT_INSET / k, W = canvas.width, H = canvas.height;
+  let s = it.len;
+  if (ux > 1e-6) s = Math.min(s, (W - inset - it.x) / ux); else if (ux < -1e-6) s = Math.min(s, (inset - it.x) / ux);
+  if (uy > 1e-6) s = Math.min(s, (H - inset - it.y) / uy); else if (uy < -1e-6) s = Math.min(s, (inset - it.y) / uy);
+  s = Math.max(s, Math.min(it.len, ROT_FAR / k));
+  return { x: it.x + ux * s, y: it.y + uy * s, s };
+}
 /* The ring sits just outside the body, and grows to a comfortable size for a finger when the body is small. */
 const ringFor = (bodyR, k) => Math.max(bodyR * k * 1.3, 24);
 const baseBodyR = () => Math.min(canvas.width, canvas.height) * 0.14 * (state.body === 'moon' ? 0.8 : 1);
@@ -4342,6 +4427,9 @@ function placeGrip() {
   if (!lastBody || state.body === 'none') { grip.classList.remove('on', 'held', 'size'); updateTip(); return; }
   const rad = ringFor(lastBody.r, k), cx = BEZEL + lastBody.x * k, cy = BEZEL + lastBody.y * k;
   grip.style.width = grip.style.height = (rad * 2) + 'px';
+  const turnable = state.body === 'blackhole' && Number.isFinite(lastBody.a);        // a black hole's disc can be turned by a dot on the ring, on the line of the disc
+  grip.classList.toggle('has-rot', turnable);
+  if (turnable) { const t = lastBody.a * Math.PI / 180; rotDot.style.left = (rad - 2 + (rad - 1) * Math.cos(t) - 7) + 'px'; rotDot.style.top = (rad - 2 + (rad - 1) * Math.sin(t) - 7) + 'px'; }
   /* left and top, not a transform: the ring's own scale is applied before a transform and would pull it off the sun */
   grip.style.left = (cx - rad) + 'px';
   grip.style.top = (cy - rad) + 'px';
@@ -4367,10 +4455,34 @@ function placeItemGrip(it, k) {
   grip.style.width = w + 'px'; grip.style.height = h + 'px';
   grip.style.left = (BEZEL + cx - w / 2) + 'px'; grip.style.top = (BEZEL + cy - h / 2) + 'px';
   grip.style.borderRadius = rad; grip.style.rotate = rot ? rot + 'rad' : '';
+  grip.classList.toggle('has-rot', it.kind === 'meteor');
+  if (it.kind === 'meteor') {                           // the dot rides on the ring, which is turned to lie along the streak, so it is placed along the ring's own length
+    const hp = rotHandle(it, k);
+    rotDot.style.left = (w / 2 - 2 + (it.len / 2 - hp.s) * k - 7) + 'px'; rotDot.style.top = (h / 2 - 2 - 7) + 'px';
+  }
   refRing.classList.remove('on'); sizeTip.classList.remove('on');
 }
 /* The percentage appears while the ring is hovered or dragged, and briefly after a key press. It turns to the accent colour at 100%. */
 function updateTip() {
+  /* While something is being turned, or just after a key turned it, the angle is shown beside its dot. */
+  const turning = (drag && (drag.mode === 'rotate' || drag.mode === 'bhrotate')) || performance.now() < angleTipUntil;
+  const k = canvas.clientWidth / canvas.width;
+  let spot = null, deg = 0;
+  if (turning && gripItem) {
+    const mt = lastItems.find(i => i.id === gripItem && i.kind === 'meteor');
+    if (mt) { const hp = rotHandle(mt, k); spot = { x: BEZEL + hp.x * k, y: BEZEL + hp.y * k }; deg = mt.a; }
+  } else if (turning && !gripItem && state.body === 'blackhole' && lastBody && Number.isFinite(lastBody.a)) {
+    const rad = ringFor(lastBody.r, k), t = lastBody.a * Math.PI / 180;
+    spot = { x: BEZEL + lastBody.x * k + (rad - 1) * Math.cos(t), y: BEZEL + lastBody.y * k + (rad - 1) * Math.sin(t) }; deg = lastBody.a;
+  }
+  if (spot) {
+    sizeTip.textContent = Math.round(deg) + '\u00b0';
+    sizeTip.style.left = spot.x + 'px'; sizeTip.style.top = (spot.y - 40 >= 6 ? spot.y - 40 : spot.y + 18) + 'px';
+    sizeTip.dataset.at = 'turn';
+    sizeTip.classList.add('on'); sizeTip.classList.remove('def'); refRing.classList.remove('on');
+    return;
+  }
+  if (sizeTip.dataset.at === 'turn') { sizeTip.dataset.at = ''; sizeTip.classList.remove('on'); if (!gripItem) { placeGrip(); return; } }
   const active = !gripItem && !!lastBody && state.body !== 'none' && ((drag && drag.mode === 'size') || hoverSize || performance.now() < tipUntil);
   sizeTip.textContent = Math.round(state.bodySize * 100) + '%';
   sizeTip.classList.toggle('on', active);
@@ -4382,7 +4494,7 @@ function syncSize() {
   $('#bodySize').value = v; $('#bodySizeOut').textContent = v + '%';
   setSlider('bodySize', 'bodySizeBox', 'bodySizeBubble', (state.bodySize - SIZE_MIN) / (SIZE_MAX - SIZE_MIN), v + '%');
   $('#sizeRow').hidden = state.body === 'none';
-  $('#bodyReset').hidden = !state.bodyAt && state.bodySize === 1;
+  $('#bodyReset').hidden = !state.bodyAt && state.bodySize === 1 && state.bhTilt == null;
 }
 function setSize(s) {
   s = Math.round(clamp(s, SIZE_MIN, SIZE_MAX) * 100) / 100;
@@ -4400,7 +4512,11 @@ function bodyHit(e) {
   const rc = canvas.getBoundingClientRect(), k = rc.width / canvas.width;
   const cx = rc.left + lastBody.x * k, cy = rc.top + lastBody.y * k;
   const R = ringFor(lastBody.r, k), d = Math.hypot(e.clientX - cx, e.clientY - cy), touch = e.pointerType !== 'mouse';
-  const zone = d <= R - (touch ? 12 : 7) ? 'move' : d <= R + (touch ? 18 : 11) ? 'size' : null;
+  let zone = d <= R - (touch ? 12 : 7) ? 'move' : d <= R + (touch ? 18 : 11) ? 'size' : null;
+  if (state.body === 'blackhole' && Number.isFinite(lastBody.a)) {                   // the dot on the ring turns the disc, and is picked before the ring itself
+    const t = lastBody.a * Math.PI / 180;
+    if (Math.hypot(e.clientX - (cx + (R - 1) * Math.cos(t)), e.clientY - (cy + (R - 1) * Math.sin(t))) <= (touch ? 22 : 13)) zone = 'rotate';
+  }
   return { rc, cx, cy, d, zone, angle: Math.atan2(e.clientY - cy, e.clientX - cx) };
 }
 /* What is under the pointer, other than the sun: a balloon, a flock or a shooting star (the topmost first), and only after those the aurora, which is the backdrop. */
@@ -4410,6 +4526,8 @@ function itemHit(e, wantAurora) {
   const rc = canvas.getBoundingClientRect(), k = rc.width / canvas.width, touch = e.pointerType !== 'mouse';
   const px = e.clientX - rc.left, py = e.clientY - rc.top;
   if (!wantAurora) {
+    const gi = gripItem && lastItems.find(i => i.id === gripItem && i.kind === 'meteor');      // the dot of the shooting star that has the ring comes before anything else
+    if (gi) { const hp = rotHandle(gi, k); if (Math.hypot(px - hp.x * k, py - hp.y * k) <= (touch ? 24 : 14)) return Object.assign({ rc, k, part: 'rotate' }, gi); }
     /* A balloon is picked before a flock, and a flock before a shooting star: a thin streak that happens to cross a balloon should not steal it. */
     for (const kind of ['balloon', 'flock', 'meteor']) {
       for (let i = lastItems.length - 1; i >= 0; i--) {
@@ -4446,6 +4564,49 @@ function startItemDrag(e, it) {
   updateTip();
   canvas.focus({ preventScroll: true });
 }
+/* Turning a shooting star: its head stays where it is and the tail swings round to wherever the pointer is, a multiple of 5 degrees at a time. */
+function startRotateDrag(e, it) {
+  e.preventDefault();
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* the drag still works while the pointer stays over the preview */ }
+  sel = it.id; gripItem = it.id;
+  drag = { id: e.pointerId, mode: 'rotate', key: it.id, fx: round4(it.x / canvas.width), fy: round4(it.y / canvas.height), touch: e.pointerType !== 'mouse' };
+  placeGrip();
+  grip.classList.add('on', 'held', 'rot-hot');
+  canvas.classList.add('dragging'); canvas.style.cursor = ROT_CURSOR;
+  updateTip();
+  canvas.focus({ preventScroll: true });
+}
+function turnItem(key, fx, fy, deg) {
+  const a = snap5(deg), cur = state.moved && state.moved[key];
+  if (cur && cur.a === a && cur.x === fx && cur.y === fy) return;
+  setMoved(key, { x: fx, y: fy, a });
+}
+function turnBy(it, dir) {                              // a key press: on to the next multiple of 5 degrees in that direction
+  const a = it.a, next = dir > 0 ? Math.floor(a / TURN_STEP + 1e-9) * TURN_STEP + TURN_STEP : Math.ceil(a / TURN_STEP - 1e-9) * TURN_STEP - TURN_STEP;
+  gripItem = it.id; grip.classList.add('on');
+  turnItem(it.id, round4(it.x / canvas.width), round4(it.y / canvas.height), next);
+  angleTipUntil = performance.now() + 1100; clearTimeout(tipTimer); tipTimer = setTimeout(updateTip, 1150);
+  $('#moveLive').textContent = 'Shooting star turned to ' + snap5(next) + ' degrees.';
+}
+/* The black hole's disc turns the same way, about its middle. */
+function setTilt(a) {
+  if (a === state.bhTilt) return;
+  state.bhTilt = a;
+  syncSize(); requestDraw(false); scheduleSave();
+}
+function turnBody(e) {
+  const rc = canvas.getBoundingClientRect(), k = rc.width / canvas.width;
+  const dx = e.clientX - (rc.left + lastBody.x * k), dy = e.clientY - (rc.top + lastBody.y * k);
+  if (Math.hypot(dx, dy) < 8) return;                   // too close to the middle to tell which way
+  setTilt(snap5(Math.atan2(dy, dx) * 180 / Math.PI));
+}
+function turnBodyBy(dir) {
+  const a = lastBody.a, next = dir > 0 ? Math.floor(a / TURN_STEP + 1e-9) * TURN_STEP + TURN_STEP : Math.ceil(a / TURN_STEP - 1e-9) * TURN_STEP - TURN_STEP;
+  grip.classList.add('on');
+  setTilt(snap5(next));
+  angleTipUntil = performance.now() + 1100; clearTimeout(tipTimer); tipTimer = setTimeout(updateTip, 1150);
+  $('#moveLive').textContent = 'The ' + bodyWord(state.body) + ' turned to ' + snap5(next) + ' degrees.';
+}
 /* The resize cursor follows the direction the ring is being pulled in. */
 const sizeCursor = a => ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][Math.round((((a % Math.PI) + Math.PI) % Math.PI) / (Math.PI / 4)) % 4];
 /* Within a few pixels of the middle the sun or moon snaps onto it, and lets go again once it is pulled a little further away. */
@@ -4474,8 +4635,8 @@ function moveBody(fx, fy, snap) {
 function setMoved(key, pos) { state.moved = Object.assign({}, state.moved, { [key]: pos }); $('#skyReset').hidden = false; requestDraw(false); scheduleSave(); }
 function moveItem(key, fx, fy, snap) {
   const lim = bodyLimits(state.shape, canvas.width, canvas.height, { seed: state.seed });
-  const p = snapPoint(fx, fy, lim, snap);
-  setMoved(key, { x: round4(p.x), y: round4(p.y) });
+  const p = snapPoint(fx, fy, lim, snap), cur = state.moved && state.moved[key];
+  setMoved(key, Object.assign({ x: round4(p.x), y: round4(p.y) }, cur && Number.isFinite(cur.a) ? { a: cur.a } : null));      // a turned shooting star keeps its heading when it is moved
 }
 /* The aurora slides: its offset from where it started, sideways and up or down. */
 function moveAurora(ox, oy) { setMoved('au', { x: round4(clamp(ox, -0.5, 0.5)), y: round4(clamp(oy, -0.2, 0.14)) }); }
@@ -4498,10 +4659,10 @@ function endDrag() {
   drag = null;
   hoverSize = false;
   if (was.mode === 'aurora') { auroraDraft = false; requestDraw(false); }       // the coarse light used while dragging gives way to the fine one
-  if ((was.mode === 'item' || was.mode === 'aurora') && was.touch) { gripItem = null; grip.classList.remove('on'); placeGrip(); }
+  if ((was.mode === 'item' || was.mode === 'aurora' || was.mode === 'rotate') && was.touch && !/^m/.test(was.key || '')) { gripItem = null; grip.classList.remove('on'); placeGrip(); }   // a finger leaves no ring behind, except on a shooting star, which stays selected so its dot can be used
   canvas.classList.remove('dragging');
   canvas.style.cursor = '';
-  grip.classList.remove('held', 'size');
+  grip.classList.remove('held', 'size', 'rot-hot');
   guideV.classList.remove('on'); guideH.classList.remove('on');
   updateTip();
   scheduleSave();
@@ -4509,18 +4670,23 @@ function endDrag() {
 canvas.addEventListener('pointerdown', e => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   const grab = itemHit(e, false);                       // a balloon, flock or shooting star sits above the sun, so it is picked first
-  if (grab) { startItemDrag(e, grab); return; }
+  if (grab) { if (grab.part === 'rotate') startRotateDrag(e, grab); else startItemDrag(e, grab); return; }
   const hit = bodyHit(e);
   if (!hit || !hit.zone) {
     const au = itemHit(e, true);                        // the aurora is the backdrop, picked only where nothing else is
     if (au) startItemDrag(e, au);
+    else if (e.pointerType !== 'mouse') { gripItem = null; grip.classList.remove('on'); placeGrip(); }   // a tap on empty sky lets go of a selected shooting star or the black hole's ring
     return;
   }
   sel = 'sun'; gripItem = null; placeGrip();
   e.preventDefault();
   try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* the drag still works while the pointer stays over the preview */ }
   const touch = e.pointerType !== 'mouse';
-  if (hit.zone === 'size') {
+  if (hit.zone === 'rotate') {
+    drag = { id: e.pointerId, mode: 'bhrotate', touch };
+    canvas.style.cursor = ROT_CURSOR;
+    grip.classList.add('on', 'held', 'rot-hot');
+  } else if (hit.zone === 'size') {
     drag = { id: e.pointerId, mode: 'size', d0: Math.max(hit.d, 8), s0: state.bodySize, touch, snapped: state.bodySize === 1 };
     canvas.style.cursor = sizeCursor(hit.angle);
     grip.classList.add('on', 'held', 'size');
@@ -4536,6 +4702,14 @@ canvas.addEventListener('pointermove', e => {
   if (drag) {
     if (e.pointerId !== drag.id) return;
     if (drag.mode === 'size') { resizeBody(e); return; }
+    if (drag.mode === 'bhrotate') { turnBody(e); return; }
+    if (drag.mode === 'rotate') {
+      const rc = canvas.getBoundingClientRect(), k = rc.width / canvas.width;
+      const vx = (e.clientX - rc.left) / k - drag.fx * canvas.width, vy = (e.clientY - rc.top) / k - drag.fy * canvas.height;
+      if (Math.hypot(vx, vy) * k < 8) return;           // too close to the head to tell which way
+      turnItem(drag.key, drag.fx, drag.fy, Math.atan2(-vy, -vx) * 180 / Math.PI);   // the tail points at the pointer, so the streak travels the other way
+      return;
+    }
     if (drag.mode === 'item' || drag.mode === 'aurora') {
       const r0 = canvas.getBoundingClientRect();
       if (drag.mode === 'item') moveItem(drag.key, (e.clientX - drag.dx - r0.left) / r0.width, (e.clientY - drag.dy - r0.top) / r0.height, !e.altKey);
@@ -4551,24 +4725,27 @@ canvas.addEventListener('pointermove', e => {
     const next = over ? over.id : null;
     if (next !== gripItem) { gripItem = next; placeGrip(); }
     if (over) {
-      canvas.classList.add('can-grab'); canvas.style.cursor = ''; hoverSize = false;
-      grip.classList.add('on'); grip.classList.remove('size'); updateTip();
+      const dot = over.part === 'rotate';
+      canvas.classList.toggle('can-grab', !dot); canvas.style.cursor = dot ? ROT_CURSOR : ''; hoverSize = false;
+      grip.classList.add('on'); grip.classList.remove('size'); grip.classList.toggle('rot-hot', dot); updateTip();
       return;
     }
     const zone = hit && hit.zone;
     canvas.classList.toggle('can-grab', zone === 'move');
-    canvas.style.cursor = zone === 'size' ? sizeCursor(hit.angle) : '';
+    canvas.style.cursor = zone === 'size' ? sizeCursor(hit.angle) : zone === 'rotate' ? ROT_CURSOR : '';
     hoverSize = zone === 'size';
     grip.classList.toggle('on', !!zone);
     grip.classList.toggle('size', zone === 'size');
+    grip.classList.toggle('rot-hot', zone === 'rotate');
     updateTip();
   }
 });
-canvas.addEventListener('pointerleave', () => {
+canvas.addEventListener('pointerleave', e => {
   if (drag) return;
+  if (e.pointerType !== 'mouse' && (gripItem ? /^m/.test(gripItem) : state.body === 'blackhole' && grip.classList.contains('has-rot'))) return;   // a finger's ring stays on a shooting star or black hole, so the dot can be used
   if (gripItem) { gripItem = null; placeGrip(); }
   canvas.classList.remove('can-grab'); canvas.style.cursor = '';
-  grip.classList.remove('on', 'size');
+  grip.classList.remove('on', 'size', 'rot-hot');
   hoverSize = false; updateTip();
 });
 ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => canvas.addEventListener(t, endDrag));
@@ -4583,10 +4760,11 @@ function cycleSel(dir) {
   sel = order[n]; gripItem = sel === 'sun' ? null : sel;
   placeGrip(); grip.classList.add('on');
   const it = lastItems.find(i => i.id === sel);
-  $('#moveLive').textContent = (it ? ITEM_NAMES[it.kind] : 'the ' + bodyWord(state.body)) + ' selected. Use the arrow keys to move it.';
+  $('#moveLive').textContent = (it ? ITEM_NAMES[it.kind] : 'the ' + bodyWord(state.body)) + ' selected. Use the arrow keys to move it' + ((it && it.kind === 'meteor') || (!it && state.body === 'blackhole') ? ', and [ and ] to turn it.' : '.');
   return true;
 }
 function keyMoveItem(e, it) {
+  if (it.kind === 'meteor' && (e.key === '[' || e.key === ']')) { e.preventDefault(); turnBy(it, e.key === ']' ? 1 : -1); return; }
   const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
   if (!dir) return;
   e.preventDefault();
@@ -4616,6 +4794,7 @@ canvas.addEventListener('keydown', e => {
   const picked = sel !== 'sun' ? lastItems.find(i => i.id === sel) : null;
   if (picked) { keyMoveItem(e, picked); return; }
   if (!lastBody || state.body === 'none') return;
+  if (state.body === 'blackhole' && (e.key === '[' || e.key === ']')) { e.preventDefault(); turnBodyBy(e.key === ']' ? 1 : -1); return; }
   const grow = { '+': 1, '=': 1, '-': -1, '_': -1, '0': 0 }[e.key];
   if (grow !== undefined) {
     e.preventDefault();
@@ -4651,6 +4830,7 @@ $('#skyReset').addEventListener('click', () => { state.moved = null; sel = 'sun'
 $('#bodyReset').addEventListener('click', () => {
   state.bodyAt = null;
   state.bodySize = 1;
+  state.bhTilt = null;
   onChange('detail');
 });
 
@@ -4759,7 +4939,7 @@ function initScrollbar() {
 
 /* ---------- Sharing and favourites ---------- */
 /* A "look" is everything that makes the wallpaper: palette, shape, effects, sun or moon, seed and size. The share code is that, as compact text. Only what differs from these defaults is written. */
-const LOOK_DEF = { dark: false, shape: 'hills', tile: 'rounded', phase: 'random', side: 'waxing', bhColor: 'default', bodySize: 1, layers: 5, relief: 50, tileSize: 50, body: 'sun', haze: true, grain: true, rays: false, depth: false, stars: false, vignette: false, gloss: false, aurora: false, birds: false, meteor: false, snow: false, balloons: false, bodyAt: null, moved: null, ratio: '16-9', portrait: false };
+const LOOK_DEF = { dark: false, shape: 'hills', tile: 'rounded', phase: 'random', side: 'waxing', bhColor: 'default', bodySize: 1, layers: 5, relief: 50, tileSize: 50, body: 'sun', haze: true, grain: true, rays: false, depth: false, stars: false, vignette: false, gloss: false, aurora: false, birds: false, meteor: false, snow: false, balloons: false, bodyAt: null, moved: null, nBalloons: 3, nMeteors: 2, nFlocks: null, bhTilt: null, ratio: '16-9', portrait: false };
 const CODE_PREFIX = 'qh1.';
 const b64e = str => { let t = ''; new TextEncoder().encode(str).forEach(b => { t += String.fromCharCode(b); }); return btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
 const b64d = t => new TextDecoder().decode(Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
@@ -4985,6 +5165,26 @@ function bindControls() {
     b.addEventListener('click', () => { state[f.id] = !state[f.id]; onChange('detail'); if (state[f.id]) moveTip(f.id); });
     $(f.group === 'sky' ? '#fxSky' : '#fx').append(b);
   });
+  /* How many: a minus, the number and a plus for each of birds, shooting stars and balloons, shown while that effect is on. */
+  const STEP_ICO = { minus: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 8h9"/></svg>', plus: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 8h9M8 3.5v9"/></svg>' };
+  COUNTERS.forEach(cn => {
+    const step = (d, svg, word) => {
+      const b = el('button', { class: 'step', type: 'button', id: 'cnt' + (d < 0 ? 'm' : 'p') + '-' + cn.fx, 'aria-label': word + ' ' + cn.many });
+      b.innerHTML = svg;
+      b.addEventListener('click', () => {
+        const now = countNow(cn), v = clamp(now + d, 1, cn.max);
+        if (v === now) return;
+        state[cn.key] = v;
+        onChange('detail');
+      });
+      return b;
+    };
+    const val = el('output', { class: 'step-val', id: 'cntv-' + cn.fx, 'aria-live': 'polite' });
+    const row = el('div', { class: 'count-row', id: 'cnt-' + cn.fx, hidden: '' },
+      el('span', { class: 'count-label', id: 'l-cnt-' + cn.fx, text: cn.label }),
+      el('div', { class: 'stepper', role: 'group', 'aria-labelledby': 'l-cnt-' + cn.fx }, step(-1, STEP_ICO.minus, 'Fewer'), val, step(1, STEP_ICO.plus, 'More')));
+    $('#skyCounts').append(row);
+  });
   $('#dark').addEventListener('click', () => { state.dark = !state.dark; onChange('dark'); });
   $('#sweep').addEventListener('click', () => { state.sweep = !state.sweep; onChange('mode'); });
   $('#wobble').addEventListener('click', () => { state.wobble = !state.wobble; if (!state.wobble) resetTilt(); onChange('mode'); });
@@ -5058,7 +5258,7 @@ function moveTip(id) {
   setTimeout(() => {
     if (!lastItems.some(i => i.kind === t[0])) return;
     try { if (localStorage.getItem('quiet-hills:tip2')) return; localStorage.setItem('quiet-hills:tip2', '1'); } catch (e) { return; }
-    toast('Tip: drag the ' + t[1] + ' to move ' + t[2], 'move');
+    toast(id === 'meteor' ? 'Tip: drag a shooting star to move it, or drag its dot to turn it' : 'Tip: drag the ' + t[1] + ' to move ' + t[2], 'move');
   }, 500);
 }
 /* A one-time nudge about dragging, for anyone who has not found it yet. */
