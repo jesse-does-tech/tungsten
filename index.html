@@ -406,6 +406,34 @@ a.icon-btn { color: inherit; text-decoration: none; }
 #atmNote { margin-top: 10px; }
 #atmNote[hidden] { display: none; }
 .fx-tile:active { transform: scale(0.96); transition-duration: 0.12s; }
+.fx-cell { position: relative; display: grid; min-width: 0; }
+.fx-cell .fx-tile { width: 100%; }
+.fx-tune {
+  position: absolute; top: 50%; right: 7px; translate: 0 -50%; display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+  border-radius: 50%; color: var(--muted); background: transparent; border: 0; cursor: pointer;
+  transition: background-color 0.25s, color 0.25s, transform 0.4s var(--spring);
+}
+.fx-tune[hidden] { display: none; }
+.fx-tune:hover { background: var(--fill-2); color: var(--ink); }
+.fx-tune:active { transform: scale(0.9); }
+.fx-tune[aria-expanded="true"] { background: var(--accent); color: #fff; }
+.fx-cell:has(.fx-tune:not([hidden])) .fx-tile { padding-right: 44px; }
+.fx-opts { grid-column: 1 / -1; display: grid; gap: 14px; padding: 14px 14px 12px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); animation: row-in 0.3s var(--ease); }
+.fx-opts[hidden] { display: none; }
+.fx-opts .opt { display: grid; gap: 6px; }
+.fx-opts .row-head { font-weight: 600; font-size: 13.5px; }
+.opt-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.opt-foot .hint { margin: 0; flex: 1; min-width: 0; }
+.opt-foot .hint:empty { display: none; }
+.opt-foot .btn { margin-left: auto; }
+.opt-foot:not(:has(.hint:not(:empty), .btn:not([hidden]))) { display: none; }          /* a panel with nothing to say and nothing to reset has no foot at all */
+@media (pointer: coarse) { .fx-tune { width: 38px; height: 38px; } }
+.fx-grid { container-type: inline-size; }
+@container (max-width: 310px) {       /* narrow tiles: the switch and its sliders button share less room, so everything inside tightens up */
+  .fx-cell:has(.fx-tune:not([hidden])) .fx-tile { padding: 0 34px 0 8px; gap: 5px; }
+  .fx-cell:has(.fx-tune:not([hidden])) .fx-ico { width: 22px; }
+  .fx-tune { right: 3px; width: 30px; height: 30px; }
+}
 .fx-tile[aria-checked="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
 .fx-tile[aria-checked="true"] .fx-ico { color: var(--accent); transform: scale(1.1); }
 .range-ends { display: flex; justify-content: space-between; font-size: 12px; font-weight: 500; color: var(--muted); }
@@ -2562,13 +2590,16 @@ function glossOrb(ctx, cx, cy, r, col, white, k) {
   ctx.strokeStyle = rgba(mixRGB(col, [0, 0, 0], 0.55), 0.7 * k + 0.1); ctx.lineWidth = Math.max(1.2, r * 0.07);
   ctx.beginPath(); ctx.arc(cx, cy, r - ctx.lineWidth / 2, 0, TAU); ctx.stroke();
 }
-function drawVignette(ctx, w, h, c) {
+const VIGNETTE_DEF = 50;                                // how strong the vignette is at the usual setting; 0 is none and 100 is twice as dark at the edges
+function drawVignette(ctx, w, h, c, amount) {
+  const k = clamp(Number.isFinite(amount) ? amount : VIGNETTE_DEF, 0, 100) / VIGNETTE_DEF;
+  if (k <= 0) return;
   const dark = mixRGB(c.stops[c.stops.length - 1], [0, 0, 0], 0.4);
   const cx = w / 2, cy = h * 0.48;
   const g = ctx.createRadialGradient(cx, cy, c.short * 0.2, cx, cy, Math.hypot(w, h) * 0.56);
   g.addColorStop(0, rgba(dark, 0));
-  g.addColorStop(0.55, rgba(dark, 0.04));
-  g.addColorStop(1, rgba(dark, 0.3));
+  g.addColorStop(0.55, rgba(dark, 0.04 * k));
+  g.addColorStop(1, rgba(dark, 0.3 * k));
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
 }
@@ -2920,21 +2951,75 @@ function bodyLimits(shape, w, h, o) {
   return { x0: 0.02, x1: 0.98, y0: 0.03, y1: 0.44 };
 }
 
-let grainTile = null;
-function getGrainTile(makeCanvas) {
-  if (grainTile) return grainTile;
-  const c = makeCanvas(256, 256);
-  const g = c.getContext('2d');
-  const id = g.createImageData(256, 256);
-  const r = mulberry32(7);
-  for (let i = 0; i < id.data.length; i += 4) {
-    const v = clamp(128 + (r() + r() + r() - 1.5) * 90, 0, 255);
-    id.data[i] = id.data[i + 1] = id.data[i + 2] = v;
-    id.data[i + 3] = 255;
+/* Grain is measured in real pixels of the picture, never as a share of its size, so a speck is the same size on a 1080p wallpaper and on an 8K one.
+   size: how wide a speck is, in pixels. amount: how strongly it shows. rough: 0 is soft and even, 100 is sharp and gritty. */
+const GRAIN = { tile: 512, minSize: 1, maxSize: 6, def: { size: 1, amount: 60, rough: 80 } };
+const grainTiles = new Map();
+function unitNoise(f) {                                 // shift to an average of 0 and scale to a spread of 1, so size and roughness never change how strong the grain is
+  let m = 0, v = 0;
+  for (let i = 0; i < f.length; i++) m += f[i];
+  m /= f.length;
+  for (let i = 0; i < f.length; i++) { const d = f[i] - m; v += d * d; }
+  const k = 1 / (Math.sqrt(v / f.length) || 1);
+  for (let i = 0; i < f.length; i++) f[i] = (f[i] - m) * k;
+  return f;
+}
+function blurWrap(f, n) {                               // a gentle blur that wraps round the edges, so the tile still repeats without a seam
+  const a = new Float32Array(n * n), b = new Float32Array(n * n);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) a[y * n + x] = (f[y * n + (x + n - 1) % n] + 2 * f[y * n + x] + f[y * n + (x + 1) % n]) / 4;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) b[y * n + x] = (a[((y + n - 1) % n) * n + x] + 2 * a[y * n + x] + a[((y + 1) % n) * n + x]) / 4;
+  return b;
+}
+function getGrainTile(makeCanvas, size, rough) {
+  const key = size + '/' + rough, hit = grainTiles.get(key);
+  if (hit) return hit;
+  const T = GRAIN.tile, n = clamp(Math.round(T / size), 2, T);          // n specks across the tile, each about `size` pixels wide
+  const rnd = mulberry32(7), t = clamp(rough, 0, 100) / 100;
+  let f = new Float32Array(n * n);
+  for (let i = 0; i < f.length; i++) f[i] = rnd() + rnd() + rnd() - 1.5;
+  unitNoise(f);
+  if (t < 1) {                                          // softer grain is the same noise, blurred a little
+    const b = unitNoise(blurWrap(blurWrap(f, n), n));
+    for (let i = 0; i < f.length; i++) f[i] = b[i] + (f[i] - b[i]) * t;
+    unitNoise(f);
+  }
+  const hard = 0.35 + 1.9 * t * t;                      // rougher grain is pushed towards pure light and dark specks
+  for (let i = 0; i < f.length; i++) f[i] = Math.tanh(f[i] * hard);
+  unitNoise(f);
+  let px = f;
+  if (n !== T) {                                        // a speck wider than a pixel is drawn smoothly, so it is never a visible block
+    px = new Float32Array(T * T);
+    const i0 = new Int32Array(T), i1 = new Int32Array(T), wt = new Float32Array(T);
+    for (let x = 0; x < T; x++) { const u = x * n / T, i = Math.floor(u), q = u - i; i0[x] = i % n; i1[x] = (i + 1) % n; wt[x] = q * q * (3 - 2 * q); }
+    for (let y = 0; y < T; y++) {
+      const r0 = i0[y] * n, r1 = i1[y] * n, wy = wt[y];
+      for (let x = 0; x < T; x++) {
+        const a = f[r0 + i0[x]] + (f[r0 + i1[x]] - f[r0 + i0[x]]) * wt[x];
+        const b = f[r1 + i0[x]] + (f[r1 + i1[x]] - f[r1 + i0[x]]) * wt[x];
+        px[y * T + x] = a + (b - a) * wy;
+      }
+    }
+    unitNoise(px);
+  }
+  const c = makeCanvas(T, T), g = c.getContext('2d'), id = g.createImageData(T, T);
+  for (let i = 0, j = 0; i < px.length; i++, j += 4) {
+    const v = clamp(128 + px[i] * 50, 0, 255);
+    id.data[j] = id.data[j + 1] = id.data[j + 2] = v;
+    id.data[j + 3] = 255;
   }
   g.putImageData(id, 0, 0);
-  grainTile = c;
+  if (grainTiles.size >= 6) grainTiles.delete(grainTiles.keys().next().value);
+  grainTiles.set(key, c);
   return c;
+}
+/* The grain settings of a look, checked: a missing or odd value falls back to the usual one. */
+function grainOf(o) {
+  const d = GRAIN.def, fin = Number.isFinite;
+  return {
+    size: fin(o.grainSize) ? clamp(Math.round(o.grainSize * 2) / 2, GRAIN.minSize, GRAIN.maxSize) : d.size,
+    amount: fin(o.grainAmount) ? clamp(o.grainAmount, 0, 100) : d.amount,
+    rough: fin(o.grainRough) ? clamp(Math.round(o.grainRough), 0, 100) : d.rough
+  };
 }
 
 /* o: { palette:{sky:[hex,hex], sun:hex, layers:[hex x5]}, shape, layers, relief, sun, haze, grain, seed } */
@@ -3077,17 +3162,18 @@ function renderWallpaper(ctx, w, h, o, makeCanvas) {
   }
 
   if (o.snow) drawSnow(ctx, w, h, o, geo);
-  if (o.vignette) drawVignette(ctx, w, h, geo);
+  if (o.vignette) drawVignette(ctx, w, h, geo, o.vignetteAmount);
 
   if (o.grain) {
-    const k = Math.max(0.75, short / 1200);
-    ctx.save();
-    ctx.globalCompositeOperation = 'overlay';
-    ctx.globalAlpha = 0.15;
-    ctx.scale(k, k);
-    ctx.fillStyle = ctx.createPattern(getGrainTile(makeCanvas), 'repeat');
-    ctx.fillRect(0, 0, w / k + 1, h / k + 1);
-    ctx.restore();
+    const gr = grainOf(o);
+    if (gr.amount > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.globalAlpha = gr.amount * 0.003;                          // an amount of 50 is the 15% the grain always had
+      ctx.fillStyle = ctx.createPattern(getGrainTile(makeCanvas, gr.size, gr.rough), 'repeat');
+      ctx.fillRect(0, 0, w, h);                                     // laid down 1 to 1: never stretched, whatever the size of the picture
+      ctx.restore();
+    }
   }
   ctx.restore();
   return o.body === 'none' ? null : pos;
@@ -3170,7 +3256,7 @@ const bodyWord = id => (id === 'blackhole' ? 'black hole' : id);
 /* Effects sit on top of any palette and shape; each is a switch in the Details tab. */
 const EFFECTS = [
   { id: 'haze',     name: 'Mist',        icon: 'mist' },
-  { id: 'grain',    name: 'Paper grain', icon: 'grain' },
+  { id: 'grain',    name: 'Grain',       icon: 'grain' },
   { id: 'rays',     name: 'Light rays',  icon: 'rays' },
   { id: 'depth',    name: 'Paper depth', icon: 'depth' },
   { id: 'stars',    name: 'Stars',       icon: 'stars' },
@@ -3189,6 +3275,23 @@ const COUNTERS = [
   { fx: 'balloons', key: 'nBalloons',  label: 'Balloons',        one: 'balloon',       many: 'balloons',       max: SKY_MAX.balloons }
 ];
 const countNow = cn => state[cn.key] == null ? flockAuto(state.seed) : state[cn.key];
+/* Effects that have settings of their own. Each gets a small sliders button on its switch, and the settings open right under it, so the list stays short until you want more. */
+const TUNING = {
+  grain: {
+    name: 'grain',
+    rows: [
+      { key: 'grainSize',   label: 'Size',      min: GRAIN.minSize, max: GRAIN.maxSize, step: 0.5, def: GRAIN.def.size,   text: v => v + ' px' },
+      { key: 'grainAmount', label: 'Amount',    min: 0, max: 100, step: 1, def: GRAIN.def.amount, text: v => v + '%' },
+      { key: 'grainRough',  label: 'Roughness', min: 0, max: 100, step: 1, def: GRAIN.def.rough,  text: v => v + '%', ends: ['Soft', 'Gritty'] }
+    ],
+    note: 'Size is in real pixels, so the grain stays the same on a 1080p, 4K or 8K wallpaper.'
+  },
+  vignette: {
+    name: 'vignette',
+    rows: [{ key: 'vignetteAmount', label: 'Amount', min: 0, max: 100, step: 1, def: VIGNETTE_DEF, text: v => v + '%' }]
+  }
+};
+const fxOpen = {};     // which effects have their settings open (not saved: they start closed)
 const RATIOS = [
   { id: '1-1',   label: '1:1',    long: 1,    short: 1,  note: 'Square' },
   { id: '4-3',   label: '4:3',    long: 4,    short: 3,  note: 'Older displays' },
@@ -3230,6 +3333,8 @@ const systemMode = () => {
 const state = {
   paletteId: 'peach', custom: [], dark: false,
   shape: 'hills', tile: 'rounded', phase: 'random', side: 'waxing', bhColor: 'default', bodySize: 1, layers: 5, relief: 50, tileSize: 50, body: 'sun', haze: true, grain: true, rays: false, depth: false, stars: false, vignette: false, gloss: false, aurora: false, birds: false, meteor: false, snow: false, balloons: false,
+  grainSize: GRAIN.def.size, grainAmount: GRAIN.def.amount, grainRough: GRAIN.def.rough,   // paper grain: speck width in real pixels, strength, and how gritty
+  vignetteAmount: VIGNETTE_DEF,
   seed: 20261129,
   bodyAt: null,    // where the sun or moon was dragged to, as fractions of the canvas
   moved: null,     // aurora, birds, balloons and shooting stars the person dragged: { b0: {x, y}, f1: {x, y}, m0: {x, y, a}, au: {x, y} }, or null (a is a shooting star's heading in degrees)
@@ -3276,6 +3381,10 @@ function readLook(s, known) {
     });
     o.moved = Object.keys(m).length ? m : null;
   }
+  if (Number.isFinite(s.grainSize)) o.grainSize = clamp(Math.round(s.grainSize * 2) / 2, GRAIN.minSize, GRAIN.maxSize);
+  if (Number.isFinite(s.grainAmount)) o.grainAmount = clamp(Math.round(s.grainAmount), 0, 100);
+  if (Number.isFinite(s.grainRough)) o.grainRough = clamp(Math.round(s.grainRough), 0, 100);
+  if (Number.isFinite(s.vignetteAmount)) o.vignetteAmount = clamp(Math.round(s.vignetteAmount), 0, 100);
   if (Number.isFinite(s.nBalloons)) o.nBalloons = clamp(Math.round(s.nBalloons), 1, SKY_MAX.balloons);
   if (Number.isFinite(s.nMeteors)) o.nMeteors = clamp(Math.round(s.nMeteors), 1, SKY_MAX.meteor);
   if (s.nFlocks === null) o.nFlocks = null;
@@ -3378,7 +3487,8 @@ const wallpaperOpts = () => ({
   palette: currentPalette(), shape: state.shape, tile: state.tile, phase: state.phase, side: state.side, bhColor: state.bhColor, bodySize: state.bodySize, layers: state.layers, relief: state.relief, tileSize: state.tileSize,
   body: state.body, haze: state.haze, grain: state.grain, rays: state.rays, depth: state.depth,
   stars: state.stars, vignette: state.vignette, gloss: state.gloss, aurora: state.aurora, birds: state.birds, meteor: state.meteor, snow: state.snow, balloons: state.balloons, seed: state.seed,
-  bodyAt: state.bodyAt, moved: state.moved, nBalloons: state.nBalloons, nMeteors: state.nMeteors, nFlocks: state.nFlocks, bhTilt: state.bhTilt
+  bodyAt: state.bodyAt, moved: state.moved, nBalloons: state.nBalloons, nMeteors: state.nMeteors, nFlocks: state.nFlocks, bhTilt: state.bhTilt,
+  grainSize: state.grainSize, grainAmount: state.grainAmount, grainRough: state.grainRough, vignetteAmount: state.vignetteAmount
 });
 
 /* ---------- Elements ---------- */
@@ -3984,6 +4094,7 @@ function syncUI() {
   $$('#body button').forEach(b => setPressed(b, b.dataset.id === state.body));
   $('#skyReset').hidden = !state.moved;
   $('#skyNote').hidden = !(state.aurora || state.birds || state.meteor || state.balloons);
+  syncTuning();
   EFFECTS.filter(f => f.only).forEach(f => { $('#' + f.id).hidden = !f.only.includes(state.shape); });   // an effect that only suits some shapes is hidden on the others
   $('#tileRow').hidden = state.shape !== 'mosaic';
   $('#tileSizeRow').hidden = state.shape !== 'mosaic';
@@ -4032,6 +4143,21 @@ function syncUI() {
   $('#modeBtn').setAttribute('aria-label', state.mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
   $('#modeBtn').title = state.mode === 'dark' ? 'Light mode' : 'Dark mode';
   queueGliders();
+}
+function syncTuning() {
+  Object.keys(TUNING).forEach(fx => {
+    const t = TUNING[fx], on = !!state[fx], open = on && !!fxOpen[fx];
+    $('#tune-' + fx).hidden = !on;
+    $('#tune-' + fx).setAttribute('aria-expanded', String(open));
+    $('#opts-' + fx).hidden = !open;
+    t.rows.forEach(r => {
+      const v = state[r.key];
+      $('#' + r.key).value = v;
+      $('#' + r.key + 'Out').textContent = r.text(v);
+      setSlider(r.key, r.key + 'Box', r.key + 'Bubble', (v - r.min) / (r.max - r.min), r.text(v));
+    });
+    $('#reset-' + fx).hidden = t.rows.every(r => state[r.key] === r.def);
+  });
 }
 function setSlider(inputId, boxId, bubbleId, frac, text) {
   const box = $('#' + boxId);
@@ -4130,6 +4256,8 @@ let lastBody = null, lastItems = [];
 /* Where the preview's sun or moon sits, as fractions of its width (used by the tests). */
 window.QuietHills.previewBody = () => lastBody && { x: lastBody.x / canvas.width, y: lastBody.y / canvas.height, r: lastBody.r / canvas.width, a: lastBody.a };
 /* Where the aurora, flocks, balloons and shooting stars ended up in the preview, as fractions of its size (used by the tests). */
+/* The live settings and the look codes, for the tests. */
+window.QuietHills.app = { state, wallpaperOpts, lookCode, decodeLook };
 window.QuietHills.previewItems = () => lastItems.map(i => Object.assign({}, i, { cw: canvas.width, ch: canvas.height }));
 function drawPreview() {
   const opts = wallpaperOpts();
@@ -4939,7 +5067,7 @@ function initScrollbar() {
 
 /* ---------- Sharing and favourites ---------- */
 /* A "look" is everything that makes the wallpaper: palette, shape, effects, sun or moon, seed and size. The share code is that, as compact text. Only what differs from these defaults is written. */
-const LOOK_DEF = { dark: false, shape: 'hills', tile: 'rounded', phase: 'random', side: 'waxing', bhColor: 'default', bodySize: 1, layers: 5, relief: 50, tileSize: 50, body: 'sun', haze: true, grain: true, rays: false, depth: false, stars: false, vignette: false, gloss: false, aurora: false, birds: false, meteor: false, snow: false, balloons: false, bodyAt: null, moved: null, nBalloons: 3, nMeteors: 2, nFlocks: null, bhTilt: null, ratio: '16-9', portrait: false };
+const LOOK_DEF = { dark: false, shape: 'hills', tile: 'rounded', phase: 'random', side: 'waxing', bhColor: 'default', bodySize: 1, layers: 5, relief: 50, tileSize: 50, body: 'sun', haze: true, grain: true, rays: false, depth: false, stars: false, vignette: false, gloss: false, aurora: false, birds: false, meteor: false, snow: false, balloons: false, bodyAt: null, moved: null, nBalloons: 3, nMeteors: 2, nFlocks: null, bhTilt: null, grainSize: GRAIN.def.size, grainAmount: GRAIN.def.amount, grainRough: GRAIN.def.rough, vignetteAmount: VIGNETTE_DEF, ratio: '16-9', portrait: false };
 const CODE_PREFIX = 'qh1.';
 const b64e = str => { let t = ''; new TextEncoder().encode(str).forEach(b => { t += String.fromCharCode(b); }); return btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
 const b64d = t => new TextDecoder().decode(Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
@@ -5034,7 +5162,7 @@ function persistFavs() {
 }
 function lookThumb() {
   const i = sizeInfo(), tw = 150, th = clamp(Math.round(tw * i.H / i.W), 84, 300), cv = mk(tw, th);
-  renderWallpaper(cv.getContext('2d'), tw, th, wallpaperOpts(), mk);
+  renderWallpaper(cv.getContext('2d'), tw, th, Object.assign(wallpaperOpts(), { grain: false }), mk);   // grain is real-pixel sized, so at 150 px wide it would swamp the picture
   return cv.toDataURL('image/jpeg', 0.78);
 }
 function saveFav() {
@@ -5143,6 +5271,7 @@ function bindControls() {
   bindRange('layers', 'layersBox', 'layers');
   bindRange('relief', 'reliefBox', 'relief');
   bindRange('tileSize', 'tileSizeBox', 'tileSize');
+
   const bsl = $('#bodySize'), bbox = $('#bodySizeBox');
   bsl.addEventListener('input', () => {
     let v = +bsl.value;
@@ -5162,8 +5291,28 @@ function bindControls() {
     const ic = el('span', { class: 'fx-ico', 'aria-hidden': 'true' });
     ic.innerHTML = icon(f.icon, 20);
     b.append(ic, el('span', { class: 'fx-name', text: f.name }));
-    b.addEventListener('click', () => { state[f.id] = !state[f.id]; onChange('detail'); if (state[f.id]) moveTip(f.id); });
-    $(f.group === 'sky' ? '#fxSky' : '#fx').append(b);
+    b.addEventListener('click', () => { state[f.id] = !state[f.id]; if (!state[f.id]) fxOpen[f.id] = false; onChange('detail'); if (state[f.id]) moveTip(f.id); });
+    const t = TUNING[f.id];
+    if (!t) { $(f.group === 'sky' ? '#fxSky' : '#fx').append(b); return; }
+    const tune = el('button', { class: 'fx-tune', type: 'button', id: 'tune-' + f.id, 'aria-controls': 'opts-' + f.id, 'aria-expanded': 'false', 'aria-label': 'Adjust ' + t.name, title: 'Adjust ' + t.name, hidden: '' });
+    tune.innerHTML = '<svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 4.5h4.2M10.8 4.5H14M2 11.5h1.2M7.8 11.5H14"/><circle cx="8.5" cy="4.5" r="2.1"/><circle cx="5.5" cy="11.5" r="2.1"/></svg>';
+    tune.addEventListener('click', () => { fxOpen[f.id] = !fxOpen[f.id]; syncUI(); });
+    const reset = el('button', { class: 'btn soft sm fx', type: 'button', id: 'reset-' + f.id, hidden: '' });
+    reset.innerHTML = icon('rotate', 16) + 'Reset';
+    reset.addEventListener('click', () => { t.rows.forEach(r => { state[r.key] = r.def; }); onChange('live'); });
+    const opts = el('div', { class: 'fx-opts', id: 'opts-' + f.id, role: 'group', 'aria-label': t.name + ' settings', hidden: '' });
+    t.rows.forEach(r => {
+      const input = el('input', { class: 'range', type: 'range', id: r.key, min: r.min, max: r.max, step: r.step, value: r.def });
+      const parts = [
+        el('div', { class: 'row-head' }, el('label', { for: r.key, text: r.label }), el('output', { id: r.key + 'Out', for: r.key })),
+        el('div', { class: 'slider', id: r.key + 'Box' }, input, el('span', { class: 'bubble', id: r.key + 'Bubble' }))
+      ];
+      if (r.ends) parts.push(el('div', { class: 'range-ends', 'aria-hidden': 'true' }, el('span', { text: r.ends[0] }), el('span', { text: r.ends[1] })));
+      opts.append(el('div', { class: 'opt' }, ...parts));
+    });
+    opts.append(el('div', { class: 'opt-foot' }, el('p', { class: 'hint', text: t.note || '' }), reset));
+    $('#fx').append(el('div', { class: 'fx-cell' }, b, tune), opts);
+    t.rows.forEach(r => bindRange(r.key, r.key + 'Box', r.key));        // once they are on the page
   });
   /* How many: a minus, the number and a plus for each of birds, shooting stars and balloons, shown while that effect is on. */
   const STEP_ICO = { minus: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 8h9"/></svg>', plus: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 8h9M8 3.5v9"/></svg>' };
